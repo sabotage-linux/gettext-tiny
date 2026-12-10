@@ -75,7 +75,7 @@ char *bind_textdomain_codeset(const char *domainname, const char *codeset)
 		errno = EINVAL;
 		return NULL;
 	}
-	return codeset;
+	return (char *) codeset;
 }
 
 /* trick configure tests checking for gnu libintl, as in the copy included in gdb */
