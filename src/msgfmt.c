@@ -69,7 +69,13 @@ struct strmap {
 	struct strtbl trans;
 };
 
+struct msgstats {
+	bool valid;
+	unsigned long translated, fuzzy, untranslated;
+};
+
 struct callbackdata {
+	struct msgstats *stats;
 	FILE* out;
 	enum po_stage stage;
 	size_t cnt;
@@ -95,6 +101,20 @@ int process_line_callback(po_message_t msg, void* user) {
 	for (i=0; i<MAX_SYSDEP; i++)
 		if (msg->sysdep[i] != 0)
 			sysdep_cases *= msg->sysdep[i];
+
+	// count statistics in the second pass, where string lengths are exact
+	// (the first pass only gives upper bounds); like GNU msgfmt, leave the
+	// header entry out unless it is untranslated
+	if (d->stage == ps_parse && d->stats) {
+		if (msg->strlen[0] == 0)
+			d->stats->untranslated++;
+		else if (msg->id_len == 0 && msg->ctxt_len == 0)
+			;
+		else if (msg->flags & PO_FUZZY)
+			d->stats->fuzzy++;
+		else
+			d->stats->translated++;
+	}
 
 	if (msg->flags & PO_FUZZY) return 0;
 	if (msg->strlen[0] == 0) return 0;
@@ -175,7 +195,7 @@ int process_line_callback(po_message_t msg, void* user) {
 	return 0;
 }
 
-int process(FILE *in, FILE *out, bool strict) {
+int process(FILE *in, FILE *out, bool strict, struct msgstats *stats) {
 	struct mo_hdr mohdr = def_hdr;
 	char line[8192]; char *lp;
 	size_t off, i;
@@ -187,6 +207,7 @@ int process(FILE *in, FILE *out, bool strict) {
 		.len = {0, 0},
 		.cnt = 0,
 		.out = out,
+		.stats = stats,
 	};
 
 	struct po_parser pb, *p = &pb;
@@ -235,6 +256,8 @@ int process(FILE *in, FILE *out, bool strict) {
 		free(d.buf[1]);
 		return t;
 	}
+
+	if (stats) stats->valid = true;
 
 	cb_for_qsort = &d;
 	qsort(d.list, d.cnt, sizeof(struct strmap), strtbl_cmp);
@@ -301,6 +324,20 @@ void set_file(int out, char* fn, FILE** dest) {
 	}
 }
 
+static void print_stats(const struct msgstats *st, const char *in_fn) {
+	if (in_fn)
+		fprintf(stderr, "%s: ", in_fn);
+	fprintf(stderr, "%lu translated message%s",
+		st->translated, st->translated == 1 ? "" : "s");
+	if (st->fuzzy)
+		fprintf(stderr, ", %lu fuzzy translation%s",
+			st->fuzzy, st->fuzzy == 1 ? "" : "s");
+	if (st->untranslated)
+		fprintf(stderr, ", %lu untranslated message%s",
+			st->untranslated, st->untranslated == 1 ? "" : "s");
+	fputs(".\n", stderr);
+}
+
 int main(int argc, char**argv) {
 	if (argc == 1) {
 		syntax();
@@ -319,6 +356,9 @@ int main(int argc, char**argv) {
 	int ret = 0;
 	char* locale = NULL;
 	char* dest = NULL;
+	char* in_fn = NULL;
+	int verbose = 0;
+	struct msgstats stats = {0};
 
 #define A argv[arg]
 	for(; arg < argc; arg++) {
@@ -337,12 +377,12 @@ int main(int argc, char**argv) {
 					streq(A+2, "check-compatibility") ||
 					streq(A+2, "check-accelerators") ||
 					streq(A+2, "no-hash") ||
-					streq(A+2, "verbose") ||
-					streq(A+2, "statistics") ||
 					strstarts(A+2, "keyword=") ||
 					strstarts(A+2, "check-accelerators=") ||
 					strstarts(A+2, "resource=")
 					) {
+					} else if(streq(A+2, "verbose") || streq(A+2, "statistics")) {
+						verbose++;
 					} else if(streq(A+2, "java")) {
 						mode = m_java;
 					} else if(streq(A+2, "java2")) {
@@ -387,9 +427,10 @@ int main(int argc, char**argv) {
 				streq(A+1, "P") ||
 				streq(A+1, "f") ||
 				streq(A+1, "a") ||
-				streq(A+1, "v") ||
 				streq(A+1, "C")
 			) {
+			} else if (streq(A+1, "v")) {
+				verbose++;
 			} else if (streq(A+1, "c")) {
 				strict = true;
 			} else if (streq(A+1, "V")) {
@@ -414,6 +455,7 @@ int main(int argc, char**argv) {
 
 		if (expect_in_fn) {
 			set_file(0, A, &in);
+			in_fn = A;
 			expect_in_fn = 0;
 		}
 	}
@@ -447,7 +489,9 @@ int main(int argc, char**argv) {
 			return -1;
 		}
 
-		ret = process(in, out, strict);
+		ret = process(in, out, strict, verbose ? &stats : NULL);
+		if (verbose && stats.valid)
+			print_stats(&stats, verbose >= 2 ? in_fn : NULL);
 		break;
 	default:
 		fprintf(stderr, "unsupported mode %d\n", mode);
