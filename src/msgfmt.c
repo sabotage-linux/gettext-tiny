@@ -338,6 +338,21 @@ static void print_stats(const struct msgstats *st, const char *in_fn) {
 	fputs(".\n", stderr);
 }
 
+static void opt_error(const char *msg, char opt) {
+	fprintf(stderr, "msgfmt: %s -- '%c'\n", msg, opt);
+	syntax();
+}
+
+/* argument of short option *opt: the rest of the word, or the next word */
+static char *short_optval(char *opt, int *arg, int argc, char **argv) {
+	if(opt[1])
+		return opt + 1;
+	if(*arg + 1 < argc)
+		return argv[++*arg];
+	opt_error("option requires an argument", *opt);
+	return NULL;
+}
+
 int main(int argc, char**argv) {
 	if (argc == 1) {
 		syntax();
@@ -418,39 +433,60 @@ int main(int argc, char**argv) {
 						syntax();
 						return 0;
 					} else expect_in_fn = 1;
-			} else if(streq(A + 1, "o")) {
-				arg++;
-				set_file(1, A, &out);
-			} else if(
-				streq(A+1, "j") ||
-				streq(A+1, "r") ||
-				streq(A+1, "P") ||
-				streq(A+1, "f") ||
-				streq(A+1, "a") ||
-				streq(A+1, "C")
-			) {
-			} else if (streq(A+1, "v")) {
-				verbose++;
-			} else if (streq(A+1, "c")) {
-				strict = true;
-			} else if (streq(A+1, "V")) {
-				version();
-				return 0;
-			} else if (
-				streq(A+1, "h") ||
-				// D means find input files in the specific directory
-				// we should fail this option explicitly
-				streq(A+1, "D")
-			) {
-				syntax();
-				return 1;
-			} else if (streq(A+1, "l")) {
-				arg++;
-				locale = A;
-			} else if (streq(A+1, "d")) {
-				arg++;
-				dest = A;
-			} else expect_in_fn = 1;
+			} else if(A[1] == '\0') {
+				// a lone "-" means standard input
+				expect_in_fn = 1;
+			} else {
+				// short options, may be grouped: -vco x, -vcox
+				char *opt, *optval;
+				for(opt = A + 1; *opt; opt++) {
+					optval = NULL;
+					if(strchr("oldra", *opt)) {
+						optval = short_optval(opt,
+							&arg, argc, argv);
+						if(!optval) return 1;
+					}
+					switch(*opt) {
+					case 'o':
+						set_file(1, optval, &out);
+						break;
+					case 'l':
+						locale = optval;
+						break;
+					case 'd':
+						dest = optval;
+						break;
+					case 'r': // --resource, ignored
+					case 'a': // --alignment, ignored
+					case 'j':
+					case 'P':
+					case 'f':
+					case 'C':
+						break;
+					case 'v':
+						verbose++;
+						break;
+					case 'c':
+						strict = true;
+						break;
+					case 'V':
+						version();
+						return 0;
+					case 'h':
+					// D: find input files in a directory;
+					// fail it explicitly
+					case 'D':
+						syntax();
+						return 1;
+					default:
+						opt_error("invalid option",
+							*opt);
+						return 1;
+					}
+					// an argument ends the group
+					if(optval) break;
+				}
+			}
 		} else expect_in_fn = 1;
 
 		if (expect_in_fn) {
